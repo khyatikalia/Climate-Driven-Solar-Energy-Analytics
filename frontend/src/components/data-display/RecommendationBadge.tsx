@@ -13,7 +13,7 @@ const CONFIG: Record<InvestmentRecommendation, { className: string }> = {
   "Highly Recommended": { className: "bg-orange text-cream border-orange" },
   "Recommended": { className: "bg-ink text-cream border-ink" },
   "Consider Carefully": { className: "bg-cream text-ink border-ink" },
-  "Not Recommended": { className: "bg-cream text-ink-300 border-ink-100" },
+  "Not Recommended": { className: "bg-[#B91C1C] text-cream border-[#B91C1C]" },
 };
 
 export function RecommendationBadge({ recommendation }: RecommendationBadgeProps) {
