@@ -34,9 +34,25 @@ export type PredictionConfidence = "High" | "Medium" | "Low";
 // Source: advisor_response.py → InvestmentRecommendation
 export type InvestmentRecommendation =
   | "Highly Recommended"
-  | "Recommended"
-  | "Consider Carefully"
+  | "Recommended with Conditions"
+  | "Not Currently Feasible"
   | "Not Recommended";
+
+export type ClimateStatus =
+  | "Highly Suitable"
+  | "Suitable"
+  | "Moderately Suitable"
+  | "Poor";
+
+export type RoofStatus = "Suitable" | "Constrained" | "Insufficient";
+
+export type BudgetStatus =
+  | "Sufficient"
+  | "Tight (Subsidy / Financing Needed)"
+  | "Constrained"
+  | "Insufficient";
+
+export type ConsumptionStatus = "Sufficient" | "Low";
 
 // Source: advisor_request.py → SupportedCity
 // Frozen: do not edit without a corresponding backend CSV update.

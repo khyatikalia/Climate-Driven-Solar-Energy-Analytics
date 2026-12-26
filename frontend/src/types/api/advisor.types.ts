@@ -2,21 +2,17 @@
  * src/types/api/advisor.types.ts
  * ─────────────────────────────────────────────────────────────────────────
  * Request/response contract for POST /advisor.
- * Transcribed 1:1 from:
- *   - backend/schemas/advisor_request.py
- *   - backend/schemas/advisor_response.py
- *
- * Bounds documented below (monthly_bill, roof_area_sqft, budget) mirror
- * the backend's Pydantic Field(ge=..., le=...) constraints exactly. These
- * exist client-side for UX only (immediate inline validation) — the
- * backend remains the final authority and the API layer must always
- * handle 400/422 responses regardless of client-side validation passing.
+ * Mirrors backend/schemas/advisor_request.py & advisor_response.py 1:1.
  * ─────────────────────────────────────────────────────────────────────────
  */
 
 import type {
+  BudgetStatus,
+  ClimateStatus,
+  ConsumptionStatus,
   InvestmentRecommendation,
   PredictionConfidence,
+  RoofStatus,
   Suitability,
   SupportedCity,
 } from "@app-types/shared.types";
@@ -35,43 +31,69 @@ export interface AdvisorRequest {
   budget: number;
 }
 
-export interface AdvisorResponse {
-  /** City name, echoed from the request. */
-  city: string;
+export interface AssessmentAssumptions {
+  tariff_inr_per_kwh: number;
+  cost_per_kw_inr: number;
+  roof_utilization_fraction: number;
+  area_per_kw_m2: number;
+  performance_ratio: number;
+  system_lifetime_years: number;
+  tariff_note: string;
+  subsidy_note: string;
+  roof_note: string;
+}
 
-  /** URL-safe slug for the city. */
+export interface AdvisorResponse {
+  // City identity
+  city: string;
   city_slug: string;
 
-  /** Recommended solar system size in kW, snapped to nearest 0.5 kW. */
+  // A. Climate & Solar Resource Context (SDSF / NB11)
+  suitability: Suitability;
+  climate_status: ClimateStatus;
+  climate_feasible: boolean;
+  mean_ghi: number;
+  reliability_score: number;
+  prediction_confidence: PredictionConfidence;
+
+  // B. Consumption & Technical Feasibility
+  estimated_monthly_kwh: number;
+  estimated_annual_kwh: number;
+  target_system_kw: number;
+  max_roof_capacity_kw: number;
   system_size_kw: number;
-
-  /** Estimated annual electricity generation in kWh. */
+  usable_roof_area_m2: number;
+  required_roof_area_sqft: number;
   annual_generation_kwh: number;
+  consumption_coverage_pct: number;
+  roof_feasible: boolean;
+  roof_status: RoofStatus;
+  consumption_feasible: boolean;
+  consumption_status: ConsumptionStatus;
 
-  /** Estimated Year-1 electricity savings in ₹. */
+  // C. Financial Feasibility & Cost Breakdown
+  available_budget_inr: number;
+  gross_cost_inr: number;
+  estimated_subsidy_inr: number;
+  net_cost_inr: number;
+  min_system_gross_cost_inr: number;
+  min_system_net_cost_inr: number;
+  budget_feasible: boolean;
+  budget_status: BudgetStatus;
+
+  monthly_savings: number;
   annual_savings: number;
-
-  /** Estimated payback period in years. */
-  payback_years: number;
-
-  /** Estimated cumulative electricity savings over 25 years in ₹. */
+  payback_years: number | null;
+  roi_percent: number | null;
   lifetime_savings: number;
-
-  /** Net financial benefit over 25 years in ₹ (lifetime_savings − net system cost). */
   net_benefit_inr: number;
 
-  /** Investment recommendation from the rule-based engine. */
+  // D. Overall Verdict & Structured Explanations
+  overall_feasible: boolean;
   investment_recommendation: InvestmentRecommendation;
-
-  /** Plain-language investment rationale. Served verbatim — do not rewrite. */
   recommendation_explanation: string;
-
-  /** Solar resource suitability classification, joined from SDSF. */
-  suitability: Suitability;
-
-  /** Composite solar resource reliability score, 0–100, joined from SDSF. */
-  reliability_score: number;
-
-  /** Model prediction confidence tier for this city, joined from SDSF. */
-  prediction_confidence: PredictionConfidence;
+  positive_factors: string[];
+  limiting_factors: string[];
+  actionable_suggestions: string[];
+  assumptions: AssessmentAssumptions;
 }

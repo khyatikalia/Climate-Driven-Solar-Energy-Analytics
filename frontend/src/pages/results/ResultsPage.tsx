@@ -10,6 +10,7 @@ import { EmptyState } from "@components/feedback/EmptyState";
 import { buttonClasses } from "@components/ui/Button";
 import { Eyebrow, DisplayLG, Body } from "@components/ui/Text";
 import { Recommendation } from "@pages/results/sections/Recommendation";
+import { FeasibilityBreakdown } from "@pages/results/sections/FeasibilityBreakdown";
 import { SystemSizing } from "@pages/results/sections/SystemSizing";
 import { Financials } from "@pages/results/sections/Financials";
 import { EconomicsVsSuitabilityPanel } from "@pages/results/sections/EconomicsVsSuitabilityPanel";
@@ -46,22 +47,24 @@ export function ResultsPage() {
     );
   }
 
-  const isNotRecommended = result.investment_recommendation === "Not Recommended";
+  const isInfeasible = !result.overall_feasible;
+  const isHighlyRecommended = result.investment_recommendation === "Highly Recommended";
 
   return (
     <PageShell>
       <Recommendation result={result} />
-      {isNotRecommended ? (
+      <FeasibilityBreakdown result={result} />
+
+      {isInfeasible ? (
         <Section divider spacing="default">
           <div className="flex flex-col gap-6 max-w-2xl">
             <div className="flex flex-col gap-2">
               <Eyebrow>Next Steps</Eyebrow>
-              <DisplayLG>Solar is not feasible with your current inputs.</DisplayLG>
+              <DisplayLG>Installation is not feasible right now.</DisplayLG>
               <Body className="text-ink-500">
-                System sizing, 25-year financial projections, and weighted scores are hidden
-                because your home does not meet the minimum requirements for a viable solar
-                installation yet. Adjust your budget, roof area, or monthly bill to re-check
-                feasibility.
+                System sizing, 25-year financial projections, and weighted scores are hidden so
+                we don't display misleading profits for a system that cannot be installed or
+                justified with your current inputs.
               </Body>
             </div>
             <div className="flex flex-wrap gap-3">
@@ -81,7 +84,7 @@ export function ResultsPage() {
         <>
           <SystemSizing result={result} />
           <Financials result={result} />
-          <ScoreBreakdown result={result} />
+          {isHighlyRecommended && <ScoreBreakdown result={result} />}
           <EconomicsVsSuitabilityPanel result={result} />
           <AIExplanationPanel result={result} />
         </>

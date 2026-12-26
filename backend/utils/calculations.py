@@ -71,16 +71,29 @@ TESTING INSTRUCTIONS
 
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from dataclasses import dataclass
+import math
+from typing import Dict, List, Optional, Tuple
 
 from .constants import (
     AREA_PER_KW,
+    CONSUMPTION_SIZING_FACTOR_MIN,
+    CONSUMPTION_SIZING_FACTOR_REC,
     COST_PER_KW,
     DEGRAD_RATE,
+    HIGHLY_REC_PAYBACK_YEARS,
+    HIGHLY_REC_SUITABILITY_RANK,
     LIFETIME,
     MAX_PHASE1_KW,
+    MAX_VIABLE_PAYBACK_YEARS,
+    MIN_ANNUAL_SAVINGS_INR,
+    MIN_HIGH_REC_COVERAGE_RATIO,
+    MIN_MEANINGFUL_SAVINGS_RATIO,
     MIN_SYS_KW,
+    MODERATE_SUITABILITY_RANK,
     PERF_RATIO,
+    RECOMMENDED_PAYBACK_YEARS,
+    RECOMMENDED_SUITABILITY_RANK,
     ROOF_UTIL,
     SQ_FT_TO_M2,
     SUBSIDY_3TO10KW,
@@ -431,59 +444,443 @@ def investment_recommendation(
         return "Not Recommended", "HIGH_PAYBACK_OR_LOW_SUIT"
 
 
-def assess_feasibility(
+def _floor_to_half_kw(value: float) -> float:
+    """
+    Floor to the nearest 0.5 kW so physical roof limits and upfront budget
+    limits are NEVER rounded upward into an infeasible system size.
+    """
+    if value <= 0:
+        return 0.0
+    return math.floor(value * 2.0 + 1e-9) / 2.0
+
+
+def required_roof_area_sqft(
+    system_kw: float,
+    area_kw: float = AREA_PER_KW,
+    roof_util: float = ROOF_UTIL,
+) -> float:
+    """Total flat roof area (sq ft) required to accommodate `system_kw`."""
+    if system_kw <= 0:
+        return 0.0
+    return (system_kw * area_kw) / (SQ_FT_TO_M2 * roof_util)
+
+
+def assess_solar_investment(
     monthly_bill_inr: float,
     roof_sqft: float,
     budget_inr: float,
     mean_ghi: float,
-    rec_kw: float,
+    p10_ghi: float,
+    suitability_label: str,
+    suitability_rank: int,
     tariff: float = TARIFF,
     cost_kw: float = COST_PER_KW,
     perf: float = PERF_RATIO,
     area_kw: float = AREA_PER_KW,
     roof_util: float = ROOF_UTIL,
     min_kw: float = MIN_SYS_KW,
-) -> List[str]:
+    max_kw: float = MAX_PHASE1_KW,
+) -> Dict[str, object]:
     """
-    Check whether roof area, budget, and electricity consumption are all
-    sufficient for a minimum viable solar installation.
+    Full separated assessment:
+      A. Climate & Solar Resource suitability (passed in from SDSF/XGBoost)
+      B. Technical feasibility (consumption sizing + usable roof capacity)
+      C. Financial feasibility (gross cost, estimated subsidy, net cost, budget,
+         savings, payback, ROI, 25-year net benefit)
+      D. Multi-gate recommendation engine returning one of:
+         - "Highly Recommended"
+         - "Recommended with Conditions"
+         - "Not Currently Feasible"
+         - "Not Recommended"
 
-    Returns a list of plain-language infeasibility reasons (empty if feasible).
+    Never silently clamps an infeasible roof, budget, or bill upward into a
+    recommended system. When solar is infeasible, system_size_kw is 0.0 and
+    all financial projections for that installation are 0 / None.
     """
-    reasons: List[str] = []
+    # ── A. Climate status ────────────────────────────────────────────────────
+    if suitability_rank >= HIGHLY_REC_SUITABILITY_RANK:
+        climate_status = "Highly Suitable"
+        climate_feasible = True
+    elif suitability_rank >= RECOMMENDED_SUITABILITY_RANK:
+        climate_status = "Suitable"
+        climate_feasible = True
+    elif suitability_rank >= MODERATE_SUITABILITY_RANK:
+        climate_status = "Moderately Suitable"
+        climate_feasible = True
+    else:
+        climate_status = "Poor"
+        climate_feasible = False
 
-    # 1. Roof area check: can the usable roof fit at least MIN_SYS_KW (1.0 kW)?
-    usable_m2 = roof_sqft * SQ_FT_TO_M2 * roof_util
-    max_kw_roof = usable_m2 / area_kw
-    min_roof_sqft = (min_kw * area_kw) / (SQ_FT_TO_M2 * roof_util)
-    if max_kw_roof < min_kw:
-        reasons.append(
-            f"Roof area ({roof_sqft:,.0f} sq ft, ~{usable_m2:.1f} m² usable) is too small "
-            f"for even a minimum {min_kw:.1f} kW system (requires at least ~{min_roof_sqft:.0f} sq ft)."
+    # ── B. Consumption & Technical Sizing ────────────────────────────────────
+    monthly_kwh, annual_kwh = estimate_consumption(monthly_bill_inr, tariff)
+
+    # Ideal consumption-driven system size (0.80 of annual demand at mean GHI)
+    raw_target_kw = (annual_kwh * CONSUMPTION_SIZING_FACTOR_REC) / (mean_ghi * 365 * perf)
+    raw_min_kw = (annual_kwh * CONSUMPTION_SIZING_FACTOR_MIN) / (p10_ghi * 365 * perf)
+    consumption_feasible = raw_target_kw >= min_kw
+
+    # Target system size capped at single-phase DISCOM limit
+    target_kw = (
+        min(max_kw, _snap_to_half_kw(raw_target_kw, min_kw))
+        if consumption_feasible
+        else 0.0
+    )
+
+    # Usable roof area & physical capacity (floored — never exceeds roof)
+    usable_roof_m2 = roof_sqft * SQ_FT_TO_M2 * roof_util
+    raw_max_roof_kw = usable_roof_m2 / area_kw
+    max_roof_kw = min(max_kw, _floor_to_half_kw(raw_max_roof_kw))
+    roof_physically_fits_min = raw_max_roof_kw >= min_kw
+
+    # Reference minimum system cost (1.0 kW)
+    min_sys_gross = round(min_kw * cost_kw)
+    min_sys_net = round(net_cost(min_kw, cost_kw))
+
+    # Minimum monthly bill where raw_target_kw reaches min_kw
+    min_viable_monthly_bill = round(
+        ((min_kw * mean_ghi * 365 * perf) / CONSUMPTION_SIZING_FACTOR_REC / 12) * tariff
+    )
+    min_roof_sqft_required = round(required_roof_area_sqft(min_kw, area_kw, roof_util))
+
+    # Determine budget capacity (upfront gross cost basis)
+    raw_max_budget_gross_kw = budget_inr / cost_kw
+    max_budget_gross_kw = min(max_kw, _floor_to_half_kw(raw_max_budget_gross_kw))
+    budget_covers_min_gross = budget_inr >= min_sys_gross
+
+    # Largest system affordable on net post-subsidy cost basis (0.5 kW steps)
+    max_budget_net_kw = 0.0
+    kw_probe = min_kw
+    while kw_probe <= max_kw:
+        if net_cost(kw_probe, cost_kw) <= budget_inr:
+            max_budget_net_kw = kw_probe
+        kw_probe += 0.5
+
+    # Check target roof & budget status before choosing final system size
+    target_gross = target_kw * cost_kw if target_kw > 0 else 0.0
+    target_net = net_cost(target_kw, cost_kw) if target_kw > 0 else 0.0
+    target_roof_req_sqft = (
+        required_roof_area_sqft(target_kw, area_kw, roof_util)
+        if target_kw > 0
+        else float(min_roof_sqft_required)
+    )
+
+    # Roof status
+    if not roof_physically_fits_min:
+        roof_status = "Insufficient"
+        roof_feasible = False
+    elif target_kw > 0 and max_roof_kw < target_kw:
+        roof_status = "Constrained"
+        roof_feasible = True
+    else:
+        roof_status = "Suitable"
+        roof_feasible = True
+
+    # Consumption status
+    consumption_status = "Sufficient" if consumption_feasible else "Low"
+
+    # Budget status (explicitly distinguishes upfront gross vs post-subsidy net)
+    if not budget_covers_min_gross and budget_inr < min_sys_net:
+        budget_status = "Insufficient"
+        budget_feasible = False
+    elif not budget_covers_min_gross:
+        # Budget is between net cost (~₹38.5k) and gross cost (₹55k) for 1 kW:
+        # cannot pay full upfront gross cost without subsidy/bridge financing.
+        budget_status = "Insufficient"
+        budget_feasible = False
+    elif target_kw > 0 and budget_inr >= target_gross:
+        budget_status = "Sufficient"
+        budget_feasible = True
+    elif target_kw > 0 and budget_inr >= target_net:
+        budget_status = "Tight (Subsidy / Financing Needed)"
+        budget_feasible = True
+    elif target_kw > 0:
+        # Budget can fund a smaller system (>= 1 kW gross), not the full target
+        budget_status = "Constrained"
+        budget_feasible = True
+    else:
+        # Consumption is below 1 kW, budget covers minimum system upfront
+        budget_status = "Sufficient"
+        budget_feasible = True
+
+    # Final system size selection (never exceeds roof, never fabricates when infeasible)
+    positive_factors: List[str] = []
+    limiting_factors: List[str] = []
+    actionable_suggestions: List[str] = []
+
+    if climate_feasible and suitability_rank >= HIGHLY_REC_SUITABILITY_RANK:
+        positive_factors.append(
+            f"Strong solar resource ({suitability_label}, Mean GHI: {mean_ghi:.2f} kWh/m²/day)."
+        )
+    elif climate_feasible and suitability_rank >= RECOMMENDED_SUITABILITY_RANK:
+        positive_factors.append(
+            f"Good solar resource ({suitability_label}, Mean GHI: {mean_ghi:.2f} kWh/m²/day)."
+        )
+    elif climate_feasible:
+        limiting_factors.append(
+            f"Moderate solar resource ({suitability_label}, Mean GHI: {mean_ghi:.2f} kWh/m²/day) "
+            "with higher seasonal/monsoon variability."
+        )
+    else:
+        limiting_factors.append(
+            f"Poor solar resource suitability ({suitability_label}, Mean GHI: {mean_ghi:.2f} kWh/m²/day)."
         )
 
-    # 2. Budget check: can the budget cover minimum upfront cost and net cost?
-    min_upfront_cost = min_kw * cost_kw
-    rec_net_cost = net_cost(rec_kw, cost_kw)
-    if budget_inr < min_upfront_cost:
-        reasons.append(
-            f"Budget (₹{budget_inr:,.0f}) is below the ₹{min_upfront_cost:,.0f} minimum "
-            f"upfront cost required for a {min_kw:.1f} kW solar system."
+    # Critical infeasibility checks
+    if not roof_physically_fits_min:
+        limiting_factors.append(
+            f"Roof area ({roof_sqft:,.0f} sq ft, ~{usable_roof_m2:.1f} m² usable after "
+            f"{int(roof_util * 100)}% usability factor) is too small to fit even a minimum "
+            f"{min_kw:.1f} kW system (requires at least ~{min_roof_sqft_required} sq ft)."
         )
-    elif budget_inr < rec_net_cost:
-        reasons.append(
-            f"Budget (₹{budget_inr:,.0f}) is below the ₹{rec_net_cost:,.0f} net cost "
-            f"(after subsidy) required for the {rec_kw:.1f} kW system."
+        actionable_suggestions.append(
+            f"Confirm whether at least ~{min_roof_sqft_required} sq ft of unshaded flat roof "
+            "(or elevated structure / community solar) is available."
+        )
+    elif roof_status == "Constrained":
+        limiting_factors.append(
+            f"Roof area ({roof_sqft:,.0f} sq ft, ~{usable_roof_m2:.1f} m² usable) fits up to "
+            f"{max_roof_kw:.1f} kW — smaller than the {target_kw:.1f} kW ideal for your "
+            f"₹{monthly_bill_inr:,.0f}/month bill (needs ~{target_roof_req_sqft:.0f} sq ft)."
+        )
+        actionable_suggestions.append(
+            f"A {max_roof_kw:.1f} kW roof-limited system can still offset part of your bill, "
+            "or consider higher-efficiency panels to increase capacity per sq ft."
+        )
+    else:
+        positive_factors.append(
+            f"Usable roof area (~{usable_roof_m2:.1f} m² from {roof_sqft:,.0f} sq ft) can "
+            f"accommodate up to {max_roof_kw:.1f} kW."
         )
 
-    # 3. Monthly bill / consumption check: is usage high enough for 1.0 kW?
-    annual_kwh = (monthly_bill_inr / tariff) * 12
-    rec_kw_cons = (annual_kwh * 0.80) / (mean_ghi * 365 * perf)
-    min_monthly_bill = ((min_kw * mean_ghi * 365 * perf) / 0.80 / 12) * tariff
-    if rec_kw_cons < min_kw:
-        reasons.append(
-            f"Monthly electricity bill (₹{monthly_bill_inr:,.0f}) is too low to justify "
-            f"a {min_kw:.1f} kW system (typically viable above ~₹{min_monthly_bill:,.0f}/month)."
+    if not consumption_feasible:
+        limiting_factors.append(
+            f"Estimated electricity usage ({monthly_kwh:,.0f} kWh/month from ₹{monthly_bill_inr:,.0f}/month bill) "
+            f"is too low to justify a minimum {min_kw:.1f} kW system "
+            f"(typically viable above ~₹{min_viable_monthly_bill:,.0f}/month)."
+        )
+        actionable_suggestions.append(
+            "Avoid installing an oversized system for low consumption; reconsider solar if "
+            "your household load grows (e.g., EV charging or additional AC units)."
+        )
+    else:
+        positive_factors.append(
+            f"Household consumption (~{monthly_kwh:,.0f} kWh/month) is sufficient to utilise "
+            f"a residential solar system (target: {target_kw:.1f} kW)."
         )
 
-    return reasons
+    if budget_status == "Insufficient":
+        if target_kw > 0:
+            limiting_factors.append(
+                f"Budget (₹{budget_inr:,.0f}) is below the ₹{min_sys_gross:,} minimum upfront "
+                f"cost for a {min_kw:.1f} kW system (estimated post-subsidy net cost: ₹{min_sys_net:,}). "
+                f"A {target_kw:.1f} kW system matching your bill costs ~₹{round(target_gross):,} gross "
+                f"(~₹{round(target_net):,} net after estimated subsidy)."
+            )
+        else:
+            limiting_factors.append(
+                f"Budget (₹{budget_inr:,.0f}) is below the ₹{min_sys_gross:,} minimum upfront "
+                f"cost required for a {min_kw:.1f} kW system."
+            )
+        actionable_suggestions.append(
+            f"Increase available budget to at least ₹{min_sys_gross:,} for a {min_kw:.1f} kW entry system"
+            + (
+                f" (or ~₹{round(target_net):,} net / ₹{round(target_gross):,} gross for {target_kw:.1f} kW), "
+                "explore collateral-free solar loans, or verify PM Surya Ghar subsidy eligibility."
+                if target_kw > 0
+                else ", or evaluate solar financing options."
+            )
+        )
+    elif budget_status == "Tight (Subsidy / Financing Needed)":
+        limiting_factors.append(
+            f"Budget (₹{budget_inr:,.0f}) covers the estimated post-subsidy net cost "
+            f"(₹{round(target_net):,}) for a {target_kw:.1f} kW system, but is below the "
+            f"₹{round(target_gross):,} gross upfront cost before subsidy reimbursement."
+        )
+        actionable_suggestions.append(
+            "Plan short-term financing or bridge funds for the gross upfront cost, and confirm "
+            "PM Surya Ghar subsidy eligibility before signing with an installer."
+        )
+    elif budget_status == "Constrained":
+        affordable_kw = min(max_roof_kw, max_budget_gross_kw)
+        limiting_factors.append(
+            f"Budget (₹{budget_inr:,.0f}) cannot fund the full {target_kw:.1f} kW system "
+            f"(~₹{round(target_gross):,} gross / ~₹{round(target_net):,} net). "
+            f"Upfront budget caps the system at {affordable_kw:.1f} kW."
+        )
+        actionable_suggestions.append(
+            f"Consider starting with a smaller {affordable_kw:.1f} kW system that fits your upfront budget, "
+            "or using solar financing to install the full consumption-matched size."
+        )
+    else:
+        positive_factors.append(
+            f"Budget (₹{budget_inr:,.0f}) covers the gross upfront installation cost."
+        )
+
+    # Decide final feasible system size & compute financials ONLY if feasible
+    if not roof_feasible or not budget_feasible or not consumption_feasible:
+        system_size_kw = 0.0
+    else:
+        # Never exceed roof limit or target consumption size.
+        # When budget covers target net cost (Tight), keep target size capped by roof.
+        # When budget is Constrained (< target net), cap to upfront-affordable size.
+        if budget_status == "Constrained":
+            system_size_kw = min(target_kw, max_roof_kw, max_budget_gross_kw)
+        else:
+            system_size_kw = min(target_kw, max_roof_kw)
+
+    overall_feasible = system_size_kw >= min_kw
+
+    if overall_feasible:
+        gross_cost_inr = round(system_size_kw * cost_kw)
+        estimated_subsidy_inr = round(calc_subsidy(system_size_kw, cost_kw))
+        net_cost_inr = gross_cost_inr - estimated_subsidy_inr
+        req_roof_sqft = round(required_roof_area_sqft(system_size_kw, area_kw, roof_util), 1)
+
+        gen_kwh_float = annual_generation(system_size_kw, mean_ghi, perf)
+        gen_kwh = round(gen_kwh_float)
+
+        # Effective self-consumption offset (cap bill savings at annual demand)
+        effective_gen_for_savings = min(gen_kwh_float, annual_kwh)
+        coverage_pct = round(min(100.0, (gen_kwh_float / annual_kwh) * 100.0), 1) if annual_kwh > 0 else 0.0
+
+        year1_savings = effective_gen_for_savings * tariff
+        monthly_savings = round(year1_savings / 12.0)
+        annual_savings = round(year1_savings)
+
+        series = lifetime_savings_series(effective_gen_for_savings, tariff)
+        lifetime_savings = round(sum(series))
+        net_benefit_inr = round(lifetime_savings - net_cost_inr)
+
+        pb_raw = simple_payback(net_cost_inr, year1_savings)
+        payback_years: Optional[float] = None if math.isinf(pb_raw) else round(pb_raw, 1)
+        roi_percent: Optional[float] = (
+            round((net_benefit_inr / net_cost_inr) * 100.0, 1) if net_cost_inr > 0 else None
+        )
+
+        # Economic viability checks
+        payback_ok_high = payback_years is not None and payback_years <= HIGHLY_REC_PAYBACK_YEARS
+        payback_ok_rec = payback_years is not None and payback_years <= RECOMMENDED_PAYBACK_YEARS
+        payback_ok_viable = payback_years is not None and payback_years <= MAX_VIABLE_PAYBACK_YEARS
+        savings_meaningful = annual_savings >= MIN_ANNUAL_SAVINGS_INR
+        coverage_ratio = effective_gen_for_savings / annual_kwh if annual_kwh > 0 else 0.0
+
+        if payback_years is not None and payback_ok_high:
+            positive_factors.append(
+                f"Short estimated payback of {payback_years:.1f} years with ₹{net_benefit_inr:,} "
+                "estimated 25-year net benefit."
+            )
+        elif payback_years is not None and not payback_ok_viable:
+            limiting_factors.append(
+                f"Estimated payback period ({payback_years:.1f} years) exceeds the "
+                f"{MAX_VIABLE_PAYBACK_YEARS:.0f}-year economic viability threshold."
+            )
+
+        if coverage_ratio < MIN_MEANINGFUL_SAVINGS_RATIO:
+            limiting_factors.append(
+                f"Feasible {system_size_kw:.1f} kW system covers only ~{coverage_pct:.0f}% "
+                "of your estimated annual electricity demand."
+            )
+        elif coverage_ratio >= MIN_HIGH_REC_COVERAGE_RATIO:
+            positive_factors.append(
+                f"Covers an estimated ~{coverage_pct:.0f}% of annual electricity consumption."
+            )
+
+        if not savings_meaningful:
+            limiting_factors.append(
+                f"Estimated Year-1 savings (₹{annual_savings:,}) are below the "
+                f"₹{MIN_ANNUAL_SAVINGS_INR:,}/year threshold for meaningful returns."
+            )
+
+        # ── D. Multi-Gate Recommendation Engine ──────────────────────────────
+        if (
+            not climate_feasible
+            or net_benefit_inr <= 0
+            or not payback_ok_viable
+            or not savings_meaningful
+        ):
+            recommendation = "Not Recommended"
+        elif (
+            suitability_rank >= HIGHLY_REC_SUITABILITY_RANK
+            and roof_status == "Suitable"
+            and budget_status == "Sufficient"
+            and payback_ok_high
+            and coverage_ratio >= MIN_HIGH_REC_COVERAGE_RATIO
+            and net_benefit_inr > 0
+        ):
+            recommendation = "Highly Recommended"
+        elif payback_ok_rec or payback_ok_viable:
+            recommendation = "Recommended with Conditions"
+        else:
+            recommendation = "Not Recommended"
+
+        if recommendation == "Highly Recommended":
+            actionable_suggestions.append(
+                "Request 2–3 quotes from MNRE-empanelled installers and verify net-metering "
+                "approval and PM Surya Ghar subsidy eligibility before committing."
+            )
+        elif recommendation == "Recommended with Conditions" and not actionable_suggestions:
+            actionable_suggestions.append(
+                "Review the limiting factors above, verify local DISCOM tariffs, and compare "
+                "subsidy-adjusted quotes before proceeding."
+            )
+    else:
+        # Infeasible installation: do NOT show fabricated system sizing profits!
+        gross_cost_inr = 0
+        estimated_subsidy_inr = 0
+        net_cost_inr = 0
+        req_roof_sqft = round(target_roof_req_sqft, 1)
+        gen_kwh = 0
+        coverage_pct = 0.0
+        monthly_savings = 0
+        annual_savings = 0
+        lifetime_savings = 0
+        net_benefit_inr = 0
+        payback_years = None
+        roi_percent = None
+
+        if not consumption_feasible and roof_feasible and budget_feasible:
+            recommendation = "Not Recommended"
+        else:
+            recommendation = "Not Currently Feasible"
+
+    return {
+        # Climate
+        "climate_status": climate_status,
+        "climate_feasible": climate_feasible,
+        # Sizing & technical
+        "estimated_monthly_kwh": round(monthly_kwh, 1),
+        "estimated_annual_kwh": round(annual_kwh, 1),
+        "target_system_kw": target_kw,
+        "raw_min_kw": round(raw_min_kw, 2),
+        "max_roof_capacity_kw": max_roof_kw,
+        "system_size_kw": system_size_kw,
+        "usable_roof_area_m2": round(usable_roof_m2, 1),
+        "required_roof_area_sqft": req_roof_sqft,
+        "annual_generation_kwh": gen_kwh,
+        "consumption_coverage_pct": coverage_pct,
+        # Financial
+        "gross_cost_inr": gross_cost_inr,
+        "estimated_subsidy_inr": estimated_subsidy_inr,
+        "net_cost_inr": net_cost_inr,
+        "min_system_gross_cost_inr": min_sys_gross,
+        "min_system_net_cost_inr": min_sys_net,
+        "monthly_savings": monthly_savings,
+        "annual_savings": annual_savings,
+        "payback_years": payback_years,
+        "roi_percent": roi_percent,
+        "lifetime_savings": lifetime_savings,
+        "net_benefit_inr": net_benefit_inr,
+        # Feasibility breakdown
+        "roof_status": roof_status,
+        "roof_feasible": roof_feasible,
+        "budget_status": budget_status,
+        "budget_feasible": budget_feasible,
+        "consumption_status": consumption_status,
+        "consumption_feasible": consumption_feasible,
+        "overall_feasible": overall_feasible,
+        # Verdict & explanations
+        "investment_recommendation": recommendation,
+        "positive_factors": positive_factors,
+        "limiting_factors": limiting_factors,
+        "actionable_suggestions": actionable_suggestions,
+    }

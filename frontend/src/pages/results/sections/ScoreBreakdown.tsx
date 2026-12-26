@@ -32,7 +32,8 @@ function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
 }
 
-function computeFinancialScore(paybackYears: number): number {
+function computeFinancialScore(paybackYears: number | null): number {
+  if (paybackYears === null) return 0;
   // 4 years payback → ~100, 25 years payback → ~0
   return clamp(100 - (paybackYears - 4) * (100 / 21), 0, 100);
 }

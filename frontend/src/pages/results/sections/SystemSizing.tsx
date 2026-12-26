@@ -9,7 +9,13 @@ import { MetricCard } from "@components/data-display/MetricCard";
 import { formatKwh } from "@lib/format/number";
 
 export interface SystemSizingProps {
-  result: Pick<AdvisorResponse, "system_size_kw" | "annual_generation_kwh">;
+  result: Pick<
+    AdvisorResponse,
+    | "system_size_kw"
+    | "annual_generation_kwh"
+    | "consumption_coverage_pct"
+    | "required_roof_area_sqft"
+  >;
 }
 
 export function SystemSizing({ result }: SystemSizingProps) {
@@ -18,9 +24,9 @@ export function SystemSizing({ result }: SystemSizingProps) {
       <div className="flex flex-col gap-8">
         <div className="flex flex-col gap-2">
           <Eyebrow>System Design</Eyebrow>
-          <DisplayLG>Your recommended system</DisplayLG>
+          <DisplayLG>Feasible system sizing</DisplayLG>
         </div>
-        <div className="grid grid-cols-2 gap-px border border-ink bg-ink md:grid-cols-2 max-w-xl">
+        <div className="grid grid-cols-2 gap-px border border-ink bg-ink md:grid-cols-4">
           <div className="bg-cream">
             <MetricCard
               label="System Size"
@@ -33,6 +39,19 @@ export function SystemSizing({ result }: SystemSizingProps) {
             <MetricCard
               label="Annual Generation"
               value={formatKwh(result.annual_generation_kwh)}
+            />
+          </div>
+          <div className="bg-cream">
+            <MetricCard
+              label="Bill Offset"
+              value={`${result.consumption_coverage_pct.toFixed(0)}%`}
+            />
+          </div>
+          <div className="bg-cream">
+            <MetricCard
+              label="Roof Needed"
+              value={`${Math.round(result.required_roof_area_sqft)}`}
+              unit="sq ft"
             />
           </div>
         </div>

@@ -11,8 +11,8 @@ export interface RecommendationBadgeProps {
 
 const CONFIG: Record<InvestmentRecommendation, { className: string }> = {
   "Highly Recommended": { className: "bg-orange text-cream border-orange" },
-  "Recommended": { className: "bg-ink text-cream border-ink" },
-  "Consider Carefully": { className: "bg-cream text-ink border-ink" },
+  "Recommended with Conditions": { className: "bg-[#92400E] text-cream border-[#92400E]" },
+  "Not Currently Feasible": { className: "bg-[#991B1B] text-cream border-[#991B1B]" },
   "Not Recommended": { className: "bg-[#B91C1C] text-cream border-[#B91C1C]" },
 };
 

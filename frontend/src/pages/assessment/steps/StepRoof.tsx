@@ -18,7 +18,8 @@ export function StepRoof({ onNext, onBack }: { onNext: () => void; onBack: () =>
       <div className="flex flex-col gap-2">
         <DisplaySM>How much flat roof area is available?</DisplaySM>
         <p className="font-body text-body-sm text-ink-500">
-          Usable flat roof area determines the maximum system size that can be installed.
+          Enter your total flat roof area. SolarIQ automatically reserves 30% for panel spacing,
+          shading, setbacks, and maintenance pathways.
         </p>
       </div>
       <NumberInput

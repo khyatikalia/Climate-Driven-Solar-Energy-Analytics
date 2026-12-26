@@ -140,6 +140,60 @@ MAX_PHASE1_KW: float = 10.0
 # [NB12 §3, Cell 8 — "MAX_PHASE1_KW    = 10.0"]
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Feasibility & Recommendation Thresholds (central configuration)
+# Source: NB12 §6 & §9, plus engineering/affordability gates
+# ─────────────────────────────────────────────────────────────────────────────
+
+CONSUMPTION_SIZING_FACTOR_MIN: float = 0.60
+# Conservative fraction of annual consumption sized against P10 GHI (NB12 §6).
+
+CONSUMPTION_SIZING_FACTOR_REC: float = 0.80
+# Target fraction of annual consumption sized against Mean GHI (NB12 §6).
+
+HIGHLY_REC_PAYBACK_YEARS: float = 7.0
+# Maximum simple payback period (years) for "Highly Recommended" (NB12 §9).
+
+RECOMMENDED_PAYBACK_YEARS: float = 10.0
+# Maximum simple payback period (years) for strong economic viability (NB12 §9).
+
+MAX_VIABLE_PAYBACK_YEARS: float = 15.0
+# Payback above this threshold is treated as economically unattractive (NB12 §9).
+
+HIGHLY_REC_SUITABILITY_RANK: int = 3   # "Highly Suitable"
+RECOMMENDED_SUITABILITY_RANK: int = 2  # "Suitable"
+MODERATE_SUITABILITY_RANK: int = 1     # "Moderately Suitable"
+
+MIN_HIGH_REC_COVERAGE_RATIO: float = 0.50
+# For "Highly Recommended", the feasible system must offset at least 50% of
+# annual household consumption (prevents calling a heavily downsized system
+# "Highly Recommended").
+
+MIN_MEANINGFUL_SAVINGS_RATIO: float = 0.25
+# Below 25% annual consumption offset, savings are flagged as limited.
+
+MIN_ANNUAL_SAVINGS_INR: int = 5_000
+# Floor check for meaningful Year-1 electricity bill savings (₹/year).
+
+# Documented assumption disclaimers served with every assessment
+TARIFF_ASSUMPTION_NOTE: str = (
+    "Assumes a flat residential tariff of ₹7.0/kWh (Tier-1 Indian city tier-2 "
+    "average, typical range ₹5–₹10/kWh; NB12 §3). Actual savings vary by state "
+    "DISCOM slab rates and net-metering rules."
+)
+
+SUBSIDY_ASSUMPTION_NOTE: str = (
+    "Estimated subsidy uses PM Surya Ghar Muft Bijli Yojana (2024) reference "
+    "rates (30% up to 3 kW, 15% for 3–10 kW). Subsidies are NOT guaranteed and "
+    "remain subject to homeowner eligibility, empanelled vendor installation, "
+    "and active scheme rules."
+)
+
+ROOF_ASSUMPTION_NOTE: str = (
+    "Assumes 70% usable roof fraction (setbacks, shading, water tanks) and "
+    "6.5 m² of usable area per kW (panel footprint plus row spacing; NB12 §3)."
+)
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Derived Constant
 # Source: NB12 §3, Cell 8 (labelled "Derived constant" in the notebook)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -149,3 +203,7 @@ SQ_FT_TO_M2: float = 0.0929
 # (user input, per schemas/advisor_request.py) into m² inside
 # recommend_system_sizes().
 # [NB12 §3, Cell 8 — "SQ_FT_TO_M2      = 0.0929"]
+
+MIN_ROOF_SQFT_FOR_MIN_SYS: float = (MIN_SYS_KW * AREA_PER_KW) / (SQ_FT_TO_M2 * ROOF_UTIL)
+# Physical minimum total flat roof area (sq ft) required for MIN_SYS_KW (1.0 kW):
+# ~99.95 sq ft (~100 sq ft) assuming 70% usable fraction and 6.5 m²/kW.
