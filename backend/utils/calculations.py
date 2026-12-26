@@ -419,6 +419,8 @@ def investment_recommendation(
 
     if payback_years > 15 or rank == 0:
         return "Not Recommended", "HIGH_PAYBACK_OR_LOW_SUIT"
+    elif not budget_adequate:
+        return "Not Recommended", "INSUFFICIENT_BUDGET"
     elif rank == 3 and payback_years <= 7 and budget_adequate:
         return "Highly Recommended", "STRONG_RESOURCE_SHORT_PAYBACK"
     elif rank >= 2 and payback_years <= 10:
@@ -427,3 +429,61 @@ def investment_recommendation(
         return "Consider Carefully", "MODERATE_RESOURCE_OR_LONGER_PAYBACK"
     else:
         return "Not Recommended", "HIGH_PAYBACK_OR_LOW_SUIT"
+
+
+def assess_feasibility(
+    monthly_bill_inr: float,
+    roof_sqft: float,
+    budget_inr: float,
+    mean_ghi: float,
+    rec_kw: float,
+    tariff: float = TARIFF,
+    cost_kw: float = COST_PER_KW,
+    perf: float = PERF_RATIO,
+    area_kw: float = AREA_PER_KW,
+    roof_util: float = ROOF_UTIL,
+    min_kw: float = MIN_SYS_KW,
+) -> List[str]:
+    """
+    Check whether roof area, budget, and electricity consumption are all
+    sufficient for a minimum viable solar installation.
+
+    Returns a list of plain-language infeasibility reasons (empty if feasible).
+    """
+    reasons: List[str] = []
+
+    # 1. Roof area check: can the usable roof fit at least MIN_SYS_KW (1.0 kW)?
+    usable_m2 = roof_sqft * SQ_FT_TO_M2 * roof_util
+    max_kw_roof = usable_m2 / area_kw
+    min_roof_sqft = (min_kw * area_kw) / (SQ_FT_TO_M2 * roof_util)
+    if max_kw_roof < min_kw:
+        reasons.append(
+            f"Roof area ({roof_sqft:,.0f} sq ft, ~{usable_m2:.1f} m² usable) is too small "
+            f"for even a minimum {min_kw:.1f} kW system (requires at least ~{min_roof_sqft:.0f} sq ft)."
+        )
+
+    # 2. Budget check: can the budget cover minimum upfront cost and net cost?
+    min_upfront_cost = min_kw * cost_kw
+    rec_net_cost = net_cost(rec_kw, cost_kw)
+    if budget_inr < min_upfront_cost:
+        reasons.append(
+            f"Budget (₹{budget_inr:,.0f}) is below the ₹{min_upfront_cost:,.0f} minimum "
+            f"upfront cost required for a {min_kw:.1f} kW solar system."
+        )
+    elif budget_inr < rec_net_cost:
+        reasons.append(
+            f"Budget (₹{budget_inr:,.0f}) is below the ₹{rec_net_cost:,.0f} net cost "
+            f"(after subsidy) required for the {rec_kw:.1f} kW system."
+        )
+
+    # 3. Monthly bill / consumption check: is usage high enough for 1.0 kW?
+    annual_kwh = (monthly_bill_inr / tariff) * 12
+    rec_kw_cons = (annual_kwh * 0.80) / (mean_ghi * 365 * perf)
+    min_monthly_bill = ((min_kw * mean_ghi * 365 * perf) / 0.80 / 12) * tariff
+    if rec_kw_cons < min_kw:
+        reasons.append(
+            f"Monthly electricity bill (₹{monthly_bill_inr:,.0f}) is too low to justify "
+            f"a {min_kw:.1f} kW system (typically viable above ~₹{min_monthly_bill:,.0f}/month)."
+        )
+
+    return reasons

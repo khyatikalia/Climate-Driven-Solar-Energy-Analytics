@@ -111,6 +111,7 @@ from schemas.advisor_request import AdvisorRequest
 from schemas.advisor_response import AdvisorResponse
 from utils.calculations import (
     annual_generation,
+    assess_feasibility,
     estimate_consumption,
     investment_recommendation,
     lifetime_savings_series,
@@ -313,26 +314,42 @@ class AdvisorService:
         # ── Step 10: Net benefit ──────────────────────────────────────────────
         net_benefit: int = round(lifetime_inr - net_cost_inr)
 
-        # ── Step 11: Investment recommendation ───────────────────────────────
-        rec_str, _rationale_code = investment_recommendation(
-            suitability_rank=row.suitability_rank,
-            payback_years=payback_rounded,
-            budget_adequate=budget_adequate,
+        # ── Step 11: Feasibility gates & investment recommendation ─────────────
+        infeasible_reasons = assess_feasibility(
+            monthly_bill_inr=request.monthly_bill,
+            roof_sqft=request.roof_area_sqft,
+            budget_inr=request.budget,
+            mean_ghi=row.mean_ghi,
+            rec_kw=rec_kw,
         )
 
-        # ── Step 12: Generate explanation ─────────────────────────────────────
-        explanation = _generate_explanation(
-            city=canonical,
-            rec=rec_str,
-            suit=row.suitability,           # clean label, no emoji
-            ghi=row.mean_ghi,
-            rs=row.reliability_score,
-            payback=payback_rounded,
-            kw=rec_kw,
-            gen=gen_kwh,
-            yr1=round(year1_savings),
-            lifetime=lifetime_inr,
-        )
+        if infeasible_reasons:
+            rec_str = "Not Recommended"
+            explanation = (
+                f"{canonical} is Not Recommended for residential solar installation "
+                f"with your current inputs: {' '.join(infeasible_reasons)} "
+                "Solar panels are not feasible under these constraints."
+            )
+        else:
+            rec_str, _rationale_code = investment_recommendation(
+                suitability_rank=row.suitability_rank,
+                payback_years=payback_rounded,
+                budget_adequate=budget_adequate,
+            )
+
+            # ── Step 12: Generate explanation ─────────────────────────────────
+            explanation = _generate_explanation(
+                city=canonical,
+                rec=rec_str,
+                suit=row.suitability,           # clean label, no emoji
+                ghi=row.mean_ghi,
+                rs=row.reliability_score,
+                payback=payback_rounded,
+                kw=rec_kw,
+                gen=gen_kwh,
+                yr1=round(year1_savings),
+                lifetime=lifetime_inr,
+            )
 
         logger.debug(
             "[advisor_service] Result for '%s': rec=%r, payback=%.1f yrs, "

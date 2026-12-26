@@ -257,6 +257,46 @@ class TestAdvisorBoundaryInputs:
         assert data["system_size_kw"] <= 10.0
 
 
+class TestAdvisorFeasibilityChecks:
+    """Infeasible inputs (budget, roof area, or monthly bill) return Not Recommended."""
+
+    def test_insufficient_budget_for_minimum_system_not_recommended(self, client):
+        """Bengaluru, ₹3,000 bill, 300 sqft, ₹50,000 budget → Not Recommended."""
+        status, data = _post(client, {
+            "city": "Bengaluru",
+            "monthly_bill": 3000.0,
+            "roof_area_sqft": 300.0,
+            "budget": 50_000.0,
+        })
+        assert status == 200
+        assert data["investment_recommendation"] == "Not Recommended"
+        assert "Budget" in data["recommendation_explanation"]
+
+    def test_insufficient_roof_area_not_recommended(self, client):
+        """Roof below ~100 sq ft cannot fit 1.0 kW → Not Recommended."""
+        status, data = _post(client, {
+            "city": "Bengaluru",
+            "monthly_bill": 3000.0,
+            "roof_area_sqft": 50.0,
+            "budget": 400_000.0,
+        })
+        assert status == 200
+        assert data["investment_recommendation"] == "Not Recommended"
+        assert "Roof area" in data["recommendation_explanation"]
+
+    def test_insufficient_monthly_bill_not_recommended(self, client):
+        """Very low monthly bill cannot justify 1.0 kW → Not Recommended."""
+        status, data = _post(client, {
+            "city": "Bengaluru",
+            "monthly_bill": 500.0,
+            "roof_area_sqft": 500.0,
+            "budget": 400_000.0,
+        })
+        assert status == 200
+        assert data["investment_recommendation"] == "Not Recommended"
+        assert "Monthly electricity bill" in data["recommendation_explanation"]
+
+
 class TestAdvisorInvalidRequests:
     """Invalid inputs return HTTP 422 (Pydantic validation)."""
 
